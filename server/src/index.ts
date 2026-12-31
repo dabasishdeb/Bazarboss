@@ -3,7 +3,10 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import helmet from 'helmet';
 import { env } from './config.js';
 import { pool } from './db/pool.js';
+import { adminRouter } from './routes/admin.js';
 import { authRouter } from './routes/auth.js';
+import { nidRouter } from './routes/nid.js';
+import { profileRouter } from './routes/profile.js';
 
 const app = express();
 
@@ -17,6 +20,9 @@ app.get('/health', async (_req, res) => {
 });
 
 app.use('/api/auth', authRouter);
+app.use('/api/profile', profileRouter);
+app.use('/api/nid', nidRouter);
+app.use('/api/admin', adminRouter);
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err);
