@@ -10,9 +10,15 @@ const envSchema = z.object({
   OTP_HMAC_SECRET: z.string().min(32),
   NID_HMAC_SECRET: z.string().min(32),
   NID_AES_KEY: z.string().length(64),
-  SMS_API_URL: z.string().url(),
-  SMS_API_KEY: z.string().min(1),
-  SMS_SENDER_ID: z.string().min(1),
+  OTP_CHANNEL: z.enum(['sms', 'email']).default('email'),
+  SMS_API_URL: z.string().url().optional(),
+  SMS_API_KEY: z.string().min(1).optional(),
+  SMS_SENDER_ID: z.string().min(1).optional(),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().positive().optional(),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASS: z.string().min(1).optional(),
+  SMTP_FROM: z.string().min(1).optional(),
 });
 
 export const env = envSchema.parse(process.env);

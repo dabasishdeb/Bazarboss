@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
+import { env } from '../config.js';
 import { pool } from '../db/pool.js';
 import { generateOtpCode, hashToken, hmacOtp, timingSafeHexEqual } from '../lib/crypto.js';
+import { sendOtpEmail } from '../lib/email.js';
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../lib/jwt.js';
 import { sendOtpSms } from '../lib/sms.js';
 import { requireAuth, type AuthRequest } from '../middleware/auth.js';
@@ -14,15 +16,18 @@ const bdPhoneSchema = z
   .trim()
   .regex(/^(\+?88)?01[3-9]\d{8}$/, 'Invalid Bangladesh mobile number');
 
+const emailSchema = z.string().trim().email().max(255).toLowerCase();
 const roleSchema = z.enum(['farmer', 'buyer', 'admin']);
 
 const requestOtpSchema = z.object({
-  phone: bdPhoneSchema,
+  phone: bdPhoneSchema.optional(),
+  email: emailSchema.optional(),
   role: roleSchema,
 });
 
 const verifyOtpSchema = z.object({
-  phone: bdPhoneSchema,
+  phone: bdPhoneSchema.optional(),
+  email: emailSchema.optional(),
   role: roleSchema,
   code: z.string().regex(/^\d{6}$/),
 });
@@ -50,15 +55,27 @@ authRouter.post('/otp/request', otpLimiter, async (req, res) => {
     res.status(400).json({ error: 'Invalid input' });
     return;
   }
-  const phone = normalizePhone(parsed.data.phone);
   const { role } = parsed.data;
+  const channel = env.OTP_CHANNEL;
+
+  if (channel === 'email' && !parsed.data.email) {
+    res.status(400).json({ error: 'Email is required when OTP_CHANNEL=email' });
+    return;
+  }
+  if (channel === 'sms' && !parsed.data.phone) {
+    res.status(400).json({ error: 'Phone is required when OTP_CHANNEL=sms' });
+    return;
+  }
+
+  const target = channel === 'email' ? parsed.data.email! : normalizePhone(parsed.data.phone!);
+  const col = channel === 'email' ? 'email' : 'phone';
 
   const recent = await pool.query(
     `SELECT created_at FROM otp_codes
-     WHERE phone = $1 AND role = $2
+     WHERE ${col} = $1 AND role = $2
        AND created_at > now() - interval '60 seconds'
      ORDER BY created_at DESC LIMIT 1`,
-    [phone, role]
+    [target, role]
   );
   if (recent.rowCount && recent.rowCount > 0) {
     res.status(429).json({ error: 'Wait 60 seconds before requesting another OTP' });
@@ -66,22 +83,26 @@ authRouter.post('/otp/request', otpLimiter, async (req, res) => {
   }
 
   const code = generateOtpCode();
-  const codeHmac = hmacOtp(phone, role, code);
+  const codeHmac = hmacOtp(target, role, code);
 
   await pool.query(
-    `INSERT INTO otp_codes (phone, role, code_hmac, expires_at)
+    `INSERT INTO otp_codes (${col}, role, code_hmac, expires_at)
      VALUES ($1, $2, $3, now() + interval '5 minutes')`,
-    [phone, role, codeHmac]
+    [target, role, codeHmac]
   );
 
   try {
-    await sendOtpSms(phone, code);
+    if (channel === 'email') {
+      await sendOtpEmail(target, code);
+    } else {
+      await sendOtpSms(target, code);
+    }
   } catch {
-    res.status(502).json({ error: 'Failed to send OTP SMS' });
+    res.status(502).json({ error: `Failed to send OTP via ${channel}` });
     return;
   }
 
-  res.status(200).json({ ok: true, expiresInSeconds: 300 });
+  res.status(200).json({ ok: true, channel, expiresInSeconds: 300 });
 });
 
 authRouter.post('/otp/verify', otpLimiter, async (req, res) => {
@@ -90,8 +111,21 @@ authRouter.post('/otp/verify', otpLimiter, async (req, res) => {
     res.status(400).json({ error: 'Invalid input' });
     return;
   }
-  const phone = normalizePhone(parsed.data.phone);
   const { role, code } = parsed.data;
+  const channel = env.OTP_CHANNEL;
+  const isEmail = channel === 'email';
+
+  if (isEmail && !parsed.data.email) {
+    res.status(400).json({ error: 'Email is required' });
+    return;
+  }
+  if (!isEmail && !parsed.data.phone) {
+    res.status(400).json({ error: 'Phone is required' });
+    return;
+  }
+
+  const target = isEmail ? parsed.data.email! : normalizePhone(parsed.data.phone!);
+  const col = isEmail ? 'email' : 'phone';
 
   const client = await pool.connect();
   try {
@@ -99,11 +133,11 @@ authRouter.post('/otp/verify', otpLimiter, async (req, res) => {
     const otpRes = await client.query(
       `SELECT id, code_hmac, attempts, max_attempts, expires_at, consumed_at
        FROM otp_codes
-       WHERE phone = $1 AND role = $2
+       WHERE ${col} = $1 AND role = $2
        ORDER BY created_at DESC
        LIMIT 1
        FOR UPDATE`,
-      [phone, role]
+      [target, role]
     );
     const otp = otpRes.rows[0];
     if (!otp || otp.consumed_at) {
@@ -122,7 +156,7 @@ authRouter.post('/otp/verify', otpLimiter, async (req, res) => {
       return;
     }
 
-    const expected = hmacOtp(phone, role, code);
+    const expected = hmacOtp(target, role, code);
     if (!timingSafeHexEqual(otp.code_hmac, expected)) {
       await client.query('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = $1', [otp.id]);
       await client.query('COMMIT');
@@ -132,14 +166,35 @@ authRouter.post('/otp/verify', otpLimiter, async (req, res) => {
 
     await client.query('UPDATE otp_codes SET consumed_at = now() WHERE id = $1', [otp.id]);
 
-    const userRes = await client.query(
-      `INSERT INTO users (phone, role)
-       VALUES ($1, $2)
-       ON CONFLICT (phone, role) DO UPDATE SET updated_at = now()
-       RETURNING id, role, verification_status, is_suspended`,
-      [phone, role]
-    );
-    const user = userRes.rows[0];
+    let user;
+    if (isEmail) {
+      const existing = await client.query(
+        `SELECT id, role, verification_status, is_suspended FROM users WHERE email = $1 AND role = $2`,
+        [target, role]
+      );
+      if (existing.rows[0]) {
+        user = existing.rows[0];
+      } else {
+        const phonePlaceholder = parsed.data.phone ? normalizePhone(parsed.data.phone) : `email:${target}`.slice(0, 20);
+        const inserted = await client.query(
+          `INSERT INTO users (phone, email, role)
+           VALUES ($1, $2, $3)
+           RETURNING id, role, verification_status, is_suspended`,
+          [phonePlaceholder, target, role]
+        );
+        user = inserted.rows[0];
+      }
+    } else {
+      const userRes = await client.query(
+        `INSERT INTO users (phone, role)
+         VALUES ($1, $2)
+         ON CONFLICT (phone, role) DO UPDATE SET updated_at = now()
+         RETURNING id, role, verification_status, is_suspended`,
+        [target, role]
+      );
+      user = userRes.rows[0];
+    }
+
     if (user.is_suspended) {
       await client.query('ROLLBACK');
       res.status(403).json({ error: 'Account suspended' });
@@ -245,7 +300,7 @@ authRouter.post('/logout', async (req, res) => {
 
 authRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
   const userRes = await pool.query(
-    `SELECT id, phone, role, verification_status, is_suspended, created_at
+    `SELECT id, phone, email, role, verification_status, is_suspended, created_at
      FROM users WHERE id = $1`,
     [req.user!.sub]
   );
