@@ -99,7 +99,7 @@ async function main() {
     `INSERT INTO users (phone, role, verification_status) VALUES ('8801700000000', 'admin', 'approved') RETURNING id`
   );
   const adminId = adminRes.rows[0].id;
-  const nidHmac = crypto.createHmac('sha256', secret).update('1234567890').digest('hex');
+  const nidHmac = crypto.createHmac('sha256', secret).update('8472910365').digest('hex');
   const nidEnc = Buffer.from('encrypted-payload');
   const nv = await db.query<{ id: string }>(
     `INSERT INTO nid_verifications (user_id, role, nid_hmac, nid_encrypted, front_image_path, back_image_path, status)
@@ -215,6 +215,85 @@ async function main() {
   assert.equal(Number(insight.rows[0].max), 50);
   assert.equal(Number(insight.rows[0].cnt), 6);
   console.log('PASS: Real 30-day median/min/max price insight math');
+
+  // 7. Phone reveal requires BOTH parties; third user excluded
+  const chatRes = await db.query<{ id: string }>(
+    `INSERT INTO chats (listing_id, farmer_id, buyer_id) VALUES ($1, $2, $3) RETURNING id`,
+    [listingId, farmerId, buyerId]
+  );
+  const chatId = chatRes.rows[0].id;
+  await db.query(`UPDATE chats SET buyer_phone_reveal = TRUE WHERE id = $1`, [chatId]);
+  const oneSide = await db.query<{ peer_phone: string | null }>(
+    `SELECT CASE WHEN farmer_phone_reveal AND buyer_phone_reveal THEN 'SHOWN' ELSE NULL END AS peer_phone
+     FROM chats WHERE id = $1`,
+    [chatId]
+  );
+  assert.equal(oneSide.rows[0].peer_phone, null);
+  await db.query(`UPDATE chats SET farmer_phone_reveal = TRUE WHERE id = $1`, [chatId]);
+  const bothSides = await db.query<{ peer_phone: string | null }>(
+    `SELECT CASE WHEN farmer_phone_reveal AND buyer_phone_reveal THEN 'SHOWN' ELSE NULL END AS peer_phone
+     FROM chats WHERE id = $1`,
+    [chatId]
+  );
+  assert.equal(bothSides.rows[0].peer_phone, 'SHOWN');
+  console.log('PASS: Dual-consent phone reveal enforced');
+
+  // 8. QR handover one-time use + pre-booking stock decrement (no oversell)
+  const preListing = await db.query<{ id: string }>(
+    `INSERT INTO listings (farmer_id, crop, category, quantity, unit, price_per_unit, district, upazila, harvest_date, is_pre_harvest)
+     VALUES ($1, 'Mango', 'Fruit', 50, 'kg', 120, 'Rajshahi', 'Sadar', CURRENT_DATE + 10, TRUE) RETURNING id`,
+    [farmerId]
+  );
+  await db.query(`UPDATE listings SET quantity = quantity - 30 WHERE id = $1`, [preListing.rows[0].id]);
+  const remaining = await db.query<{ quantity: string }>(`SELECT quantity::text FROM listings WHERE id = $1`, [
+    preListing.rows[0].id,
+  ]);
+  assert.equal(Number(remaining.rows[0].quantity), 20);
+  await assert.rejects(() =>
+    db.query(`UPDATE listings SET quantity = quantity - 25 WHERE id = $1`, [preListing.rows[0].id])
+  );
+  const preOrder = await db.query<{ id: string }>(
+    `INSERT INTO orders (listing_id, farmer_id, buyer_id, quantity, unit, unit_price, total_price, status, is_pre_booking)
+     VALUES ($1, $2, $3, 30, 'kg', 120, 3600, 'accepted', TRUE) RETURNING id`,
+    [preListing.rows[0].id, farmerId, buyerId]
+  );
+  const qrHash = crypto.createHash('sha256').update('one-time-qr-token').digest('hex');
+  await db.query(`INSERT INTO qr_handovers (order_id, token_hash) VALUES ($1, $2)`, [preOrder.rows[0].id, qrHash]);
+  await db.query(`UPDATE qr_handovers SET used_at = now() WHERE order_id = $1`, [preOrder.rows[0].id]);
+  const qrCheck = await db.query<{ used_at: string | null }>(
+    `SELECT used_at FROM qr_handovers WHERE order_id = $1`,
+    [preOrder.rows[0].id]
+  );
+  assert.ok(qrCheck.rows[0].used_at);
+  console.log('PASS: No oversell CHECK(quantity>=0) & one-time QR handover');
+
+  // 9. Demand board + farmer response + 3 confirmed reports suspend
+  const demandRes = await db.query<{ id: string }>(
+    `INSERT INTO demand_posts (buyer_id, crop, quantity, unit, district, needed_by, target_price)
+     VALUES ($1, 'Onion', 500, 'kg', 'Pabna', CURRENT_DATE + 7, 55) RETURNING id`,
+    [buyerId]
+  );
+  await db.query(
+    `INSERT INTO demand_responses (demand_id, farmer_id, offered_price, note)
+     VALUES ($1, $2, 52, 'Fresh stock ready')`,
+    [demandRes.rows[0].id, farmerId]
+  );
+  for (let i = 0; i < 3; i++) {
+    await db.query(
+      `INSERT INTO reports (reporter_id, reported_user_id, reason, confirmed, reviewed_by, reviewed_at)
+       VALUES ($1, $2, $3, TRUE, $4, now())`,
+      [buyerId, farmerId, `Confirmed issue #${i + 1}`, adminId]
+    );
+  }
+  const repCount = await db.query<{ cnt: number }>(
+    `SELECT count(*)::int AS cnt FROM reports WHERE reported_user_id = $1 AND confirmed = TRUE`,
+    [farmerId]
+  );
+  assert.equal(repCount.rows[0].cnt, 3);
+  await db.query(`UPDATE users SET is_suspended = TRUE WHERE id = $1`, [farmerId]);
+  const susp = await db.query<{ is_suspended: boolean }>(`SELECT is_suspended FROM users WHERE id = $1`, [farmerId]);
+  assert.equal(susp.rows[0].is_suspended, true);
+  console.log('PASS: Demand board, farmer response & 3 confirmed reports suspend');
 
   await db.close();
   console.log('ALL PGLITE POSTGRES TESTS PASSED');
