@@ -6,8 +6,7 @@ type Tab = 'nid' | 'flags' | 'announcements';
 export function App() {
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem('bb_admin_token'));
   const [phone, setPhone] = useState('');
-  const [otp, setOtp] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -42,30 +41,16 @@ export function App() {
     if (token) void loadDashboard(token);
   }, [token, loadDashboard]);
 
-  async function handleRequestOtp(e: FormEvent) {
+  async function handleLogin(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      await api.requestOtp(phone);
-      setOtpSent(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP request failed');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleVerifyOtp(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await api.verifyOtp(phone, otp);
+      const res = await api.loginWithPassword(phone, password);
       sessionStorage.setItem('bb_admin_token', res.accessToken);
       setToken(res.accessToken);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'OTP verification failed');
+      setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
       setLoading(false);
     }
@@ -107,8 +92,7 @@ export function App() {
     setCounts(null);
     setQueue([]);
     setFlags([]);
-    setOtpSent(false);
-    setOtp('');
+    setPassword('');
   }
 
   if (!token) {
@@ -116,45 +100,33 @@ export function App() {
       <div className="container" style={{ maxWidth: 440, marginTop: 48 }}>
         <div className="card">
           <h1>Bazarboss Admin</h1>
-          <p className="muted">অ্যাডমিন ফোন নম্বর দিয়ে OTP লগইন করুন</p>
+          <p className="muted">অ্যাডমিন ফোন নম্বর ও পাসওয়ার্ড দিয়ে লগইন করুন</p>
           {error && <div className="error">{error}</div>}
-          {!otpSent ? (
-            <form onSubmit={handleRequestOtp}>
-              <label>
-                Phone (01XXXXXXXXX)
-                <input
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="01XXXXXXXXX"
-                  required
-                />
-              </label>
-              <button type="submit" disabled={loading}>
-                {loading ? 'Sending...' : 'Send OTP'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyOtp}>
-              <label>
-                6-digit OTP
-                <input
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
-                  inputMode="numeric"
-                  maxLength={6}
-                  required
-                />
-              </label>
-              <div className="row">
-                <button type="submit" disabled={loading}>
-                  {loading ? 'Verifying...' : 'Verify & Login'}
-                </button>
-                <button type="button" className="secondary" onClick={() => setOtpSent(false)}>
-                  Back
-                </button>
-              </div>
-            </form>
-          )}
+          <form onSubmit={handleLogin}>
+            <label>
+              Phone (01XXXXXXXXX)
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="01XXXXXXXXX"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="********"
+                minLength={8}
+                required
+              />
+            </label>
+            <button type="submit" disabled={loading}>
+              {loading ? 'Logging in...' : 'Login'}
+            </button>
+          </form>
         </div>
       </div>
     );

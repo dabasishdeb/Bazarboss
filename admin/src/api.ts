@@ -56,6 +56,15 @@ async function request<T>(path: string, options: RequestInit = {}, accessToken?:
 }
 
 export const api = {
+  loginWithPassword: (phone: string, password: string) =>
+    request<{ accessToken: string; refreshToken: string; user: { id: string; role: string } }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone, role: 'admin', password }),
+      }
+    ),
+
   requestOtp: (phone: string) =>
     request<{ ok: boolean; expiresInSeconds: number }>('/api/auth/otp/request', {
       method: 'POST',

@@ -6,10 +6,115 @@ import { pool } from '../db/pool.js';
 import { generateOtpCode, hashToken, hmacOtp, timingSafeHexEqual } from '../lib/crypto.js';
 import { sendOtpEmail } from '../lib/email.js';
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../lib/jwt.js';
+import { hashPassword, verifyPassword } from '../lib/password.js';
 import { sendOtpSms } from '../lib/sms.js';
 import { requireAuth, type AuthRequest } from '../middleware/auth.js';
 
 export const authRouter = Router();
+
+const passwordAuthSchema = z.object({
+  phone: z.string().trim().regex(/^(\+?88)?01[3-9]\d{8}$/, 'Invalid Bangladesh mobile number'),
+  role: z.enum(['farmer', 'buyer', 'admin']),
+  password: z.string().min(8).max(128),
+});
+
+authRouter.post('/register', async (req, res) => {
+  const parsed = passwordAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid BD phone, role, and password (min 8 chars) required' });
+    return;
+  }
+  if (parsed.data.role === 'admin') {
+    res.status(403).json({ error: 'Admin accounts must be created via CLI' });
+    return;
+  }
+  const phone = normalizePhone(parsed.data.phone);
+  const passwordHash = await hashPassword(parsed.data.password);
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(`SELECT id FROM users WHERE phone = $1 AND role = $2`, [
+      phone,
+      parsed.data.role,
+    ]);
+    if (existing.rows[0]) {
+      await client.query('ROLLBACK');
+      res.status(409).json({ error: 'Account already exists for this phone and role' });
+      return;
+    }
+    const inserted = await client.query(
+      `INSERT INTO users (phone, role, password_hash)
+       VALUES ($1, $2, $3)
+       RETURNING id, role, verification_status`,
+      [phone, parsed.data.role, passwordHash]
+    );
+    const user = inserted.rows[0];
+    await client.query(`INSERT INTO profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING`, [
+      user.id,
+    ]);
+    const payload = { sub: user.id as string, role: user.role };
+    const accessToken = signAccessToken(payload);
+    const refreshToken = signRefreshToken(payload);
+    await client.query(
+      `INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
+       VALUES ($1, $2, now() + interval '30 days')`,
+      [user.id, hashToken(refreshToken)]
+    );
+    await client.query('COMMIT');
+    res.status(201).json({
+      accessToken,
+      refreshToken,
+      user: { id: user.id, role: user.role, verificationStatus: user.verification_status },
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+authRouter.post('/login', async (req, res) => {
+  const parsed = passwordAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Valid BD phone, role, and password required' });
+    return;
+  }
+  const phone = normalizePhone(parsed.data.phone);
+  const userRes = await pool.query(
+    `SELECT id, role, password_hash, verification_status, is_suspended
+     FROM users WHERE phone = $1 AND role = $2`,
+    [phone, parsed.data.role]
+  );
+  const user = userRes.rows[0];
+  if (!user || !user.password_hash) {
+    res.status(401).json({ error: 'Invalid phone or password' });
+    return;
+  }
+  const valid = await verifyPassword(parsed.data.password, user.password_hash);
+  if (!valid) {
+    res.status(401).json({ error: 'Invalid phone or password' });
+    return;
+  }
+  if (user.is_suspended) {
+    res.status(403).json({ error: 'Account suspended' });
+    return;
+  }
+  const payload = { sub: user.id as string, role: user.role };
+  const accessToken = signAccessToken(payload);
+  const refreshToken = signRefreshToken(payload);
+  await pool.query(
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
+     VALUES ($1, $2, now() + interval '30 days')`,
+    [user.id, hashToken(refreshToken)]
+  );
+  res.status(200).json({
+    accessToken,
+    refreshToken,
+    user: { id: user.id, role: user.role, verificationStatus: user.verification_status },
+  });
+});
 
 const bdPhoneSchema = z
   .string()
