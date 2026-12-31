@@ -163,6 +163,34 @@ trustRouter.get('/admin/flags', requireAuth, requireRole('admin'), async (_req, 
   res.status(200).json(result.rows);
 });
 
+trustRouter.post('/admin/flags/:id/resolve', requireAuth, requireRole('admin'), async (req, res) => {
+  const updated = await pool.query(
+    `UPDATE activity_flags SET resolved = TRUE WHERE id = $1 AND resolved = FALSE RETURNING *`,
+    [req.params.id]
+  );
+  if (!updated.rows[0]) {
+    res.status(404).json({ error: 'Open flag not found' });
+    return;
+  }
+  res.status(200).json(updated.rows[0]);
+});
+
+trustRouter.get('/admin/reports', requireAuth, requireRole('admin'), async (_req, res) => {
+  const result = await pool.query(
+    `SELECT r.*,
+            u1.phone AS reporter_phone,
+            u2.phone AS reported_phone,
+            u2.is_suspended AS reported_is_suspended
+     FROM reports r
+     JOIN users u1 ON u1.id = r.reporter_id
+     JOIN users u2 ON u2.id = r.reported_user_id
+     WHERE r.confirmed IS NULL
+     ORDER BY r.created_at ASC
+     LIMIT 100`
+  );
+  res.status(200).json(result.rows);
+});
+
 trustRouter.post('/admin/reports/:id/review', requireAuth, requireRole('admin'), async (req: AuthRequest, res) => {
   const parsed = z.object({ confirmed: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {

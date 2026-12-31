@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, type ActivityFlag, type AdminCounts, type Announcement, type NidQueueItem } from './api';
+import {
+  api,
+  type ActivityFlag,
+  type AdminCounts,
+  type Announcement,
+  type NidQueueItem,
+  type ReportItem,
+} from './api';
 
-type Tab = 'nid' | 'flags' | 'announcements';
+type Tab = 'nid' | 'reports' | 'flags' | 'announcements';
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem('bb_admin_token'));
@@ -13,23 +20,27 @@ export function App() {
   const [tab, setTab] = useState<Tab>('nid');
   const [counts, setCounts] = useState<AdminCounts | null>(null);
   const [queue, setQueue] = useState<NidQueueItem[]>([]);
+  const [reports, setReports] = useState<ReportItem[]>([]);
   const [flags, setFlags] = useState<ActivityFlag[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const [signedUrls, setSignedUrls] = useState<Record<string, { frontUrl: string; backUrl: string }>>({});
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
 
   const loadDashboard = useCallback(async (accessToken: string) => {
     setError(null);
     try {
-      const [c, q, f, a] = await Promise.all([
+      const [c, q, r, f, a] = await Promise.all([
         api.getCounts(accessToken),
         api.getNidQueue(accessToken),
+        api.getReports(accessToken),
         api.getFlags(accessToken),
         api.getAnnouncements(),
       ]);
       setCounts(c);
       setQueue(q);
+      setReports(r);
       setFlags(f);
       setAnnouncements(a);
     } catch (err) {
@@ -69,6 +80,39 @@ export function App() {
       await loadDashboard(token);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Review failed');
+    }
+  }
+
+  async function handleViewNidImages(id: string) {
+    if (!token) return;
+    setError(null);
+    try {
+      const urls = await api.getNidSignedUrls(token, id);
+      setSignedUrls((prev) => ({ ...prev, [id]: { frontUrl: urls.frontUrl, backUrl: urls.backUrl } }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to sign NID image URLs');
+    }
+  }
+
+  async function handleReviewReport(id: string, confirmed: boolean) {
+    if (!token) return;
+    setError(null);
+    try {
+      await api.reviewReport(token, id, confirmed);
+      await loadDashboard(token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Report review failed');
+    }
+  }
+
+  async function handleResolveFlag(id: string) {
+    if (!token) return;
+    setError(null);
+    try {
+      await api.resolveFlag(token, id);
+      await loadDashboard(token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Flag resolve failed');
     }
   }
 
@@ -164,6 +208,9 @@ export function App() {
         <button className={tab === 'nid' ? '' : 'secondary'} onClick={() => setTab('nid')}>
           NID Queue ({queue.length})
         </button>
+        <button className={tab === 'reports' ? '' : 'secondary'} onClick={() => setTab('reports')}>
+          Reports ({reports.length})
+        </button>
         <button className={tab === 'flags' ? '' : 'secondary'} onClick={() => setTab('flags')}>
           Flags ({flags.length})
         </button>
@@ -181,7 +228,17 @@ export function App() {
               <div className="card" key={item.id}>
                 <div><strong>{item.full_name || 'Unnamed'}</strong> ({item.role}) — {item.phone}</div>
                 <div className="muted">{item.district || '-'}, {item.upazila || '-'}</div>
-                <div className="muted">Front: {item.front_image_path} | Back: {item.back_image_path}</div>
+                <div className="row" style={{ margin: '8px 0' }}>
+                  <button type="button" className="secondary" onClick={() => void handleViewNidImages(item.id)}>
+                    View Signed NID Images (2m)
+                  </button>
+                </div>
+                {signedUrls[item.id] && (
+                  <div className="row" style={{ marginBottom: 8 }}>
+                    <a href={signedUrls[item.id].frontUrl} target="_blank" rel="noreferrer">Front Image</a>
+                    <a href={signedUrls[item.id].backUrl} target="_blank" rel="noreferrer">Back Image</a>
+                  </div>
+                )}
                 <input
                   placeholder="Rejection reason (required if rejecting)"
                   value={rejectReasons[item.id] ?? ''}
@@ -201,6 +258,30 @@ export function App() {
         </div>
       )}
 
+      {tab === 'reports' && (
+        <div>
+          {reports.length === 0 ? (
+            <div className="card muted">কোনো খোলা রিপোর্ট নেই / No open reports.</div>
+          ) : (
+            reports.map((r) => (
+              <div className="card" key={r.id}>
+                <div><strong>Reported:</strong> {r.reported_phone} (by {r.reporter_phone})</div>
+                <div>{r.reason}</div>
+                <div className="muted">{new Date(r.created_at).toLocaleString()}</div>
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button className="danger" onClick={() => void handleReviewReport(r.id, true)}>
+                    Confirm Report (3 = Suspend)
+                  </button>
+                  <button className="secondary" onClick={() => void handleReviewReport(r.id, false)}>
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {tab === 'flags' && (
         <div>
           {flags.length === 0 ? (
@@ -211,6 +292,11 @@ export function App() {
                 <strong>{f.flag_type}</strong> — user {f.user_id}
                 <div>{f.detail}</div>
                 <div className="muted">{new Date(f.created_at).toLocaleString()}</div>
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button className="secondary" onClick={() => void handleResolveFlag(f.id)}>
+                    Mark Resolved
+                  </button>
+                </div>
               </div>
             ))
           )}

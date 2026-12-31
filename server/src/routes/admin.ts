@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../db/pool.js';
+import { createSignedStorageUrl } from '../lib/storage.js';
 import { requireAuth, requireRole, type AuthRequest } from '../middleware/auth.js';
 
 export const adminRouter = Router();
@@ -20,6 +21,28 @@ adminRouter.get('/nid/queue', async (_req: AuthRequest, res) => {
      LIMIT 100`
   );
   res.status(200).json(result.rows);
+});
+
+adminRouter.get('/nid/:id/images', async (req: AuthRequest, res) => {
+  const found = await pool.query(
+    `SELECT id, front_image_path, back_image_path FROM nid_verifications WHERE id = $1`,
+    [req.params.id]
+  );
+  const row = found.rows[0];
+  if (!row) {
+    res.status(404).json({ error: 'Verification not found' });
+    return;
+  }
+  await pool.query(
+    `INSERT INTO nid_access_logs (verification_id, accessed_by, purpose)
+     VALUES ($1, $2, 'view_images')`,
+    [row.id, req.user!.sub]
+  );
+  const [frontUrl, backUrl] = await Promise.all([
+    createSignedStorageUrl('nid-images', row.front_image_path, 120),
+    createSignedStorageUrl('nid-images', row.back_image_path, 120),
+  ]);
+  res.status(200).json({ frontUrl, backUrl, expiresInSeconds: 120 });
 });
 
 const reviewSchema = z.object({

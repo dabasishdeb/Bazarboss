@@ -7,9 +7,7 @@ import { requireApproved, requireAuth, requireRole, type AuthRequest } from '../
 
 export const dealsRouter = Router();
 
-dealsRouter.use(requireAuth);
-
-dealsRouter.post('/interests', requireRole('buyer'), requireApproved, async (req: AuthRequest, res) => {
+dealsRouter.post('/interests', requireAuth, requireRole('buyer'), requireApproved, async (req: AuthRequest, res) => {
   const parsed = z.object({ listingId: z.string().uuid() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid listingId' });
@@ -22,7 +20,7 @@ dealsRouter.post('/interests', requireRole('buyer'), requireApproved, async (req
   res.status(201).json({ ok: true });
 });
 
-dealsRouter.post('/chats', requireRole('buyer'), requireApproved, async (req: AuthRequest, res) => {
+dealsRouter.post('/chats', requireAuth, requireRole('buyer'), requireApproved, async (req: AuthRequest, res) => {
   const parsed = z.object({ listingId: z.string().uuid() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid listingId' });
@@ -43,7 +41,7 @@ dealsRouter.post('/chats', requireRole('buyer'), requireApproved, async (req: Au
   res.status(200).json(chat.rows[0]);
 });
 
-dealsRouter.get('/chats', async (req: AuthRequest, res) => {
+dealsRouter.get('/chats', requireAuth, async (req: AuthRequest, res) => {
   const result = await pool.query(
     `SELECT c.*, l.crop, l.district,
             CASE WHEN c.farmer_phone_reveal AND c.buyer_phone_reveal
@@ -60,7 +58,7 @@ dealsRouter.get('/chats', async (req: AuthRequest, res) => {
   res.status(200).json(result.rows);
 });
 
-dealsRouter.get('/chats/:id/messages', async (req: AuthRequest, res) => {
+dealsRouter.get('/chats/:id/messages', requireAuth, async (req: AuthRequest, res) => {
   const chat = await pool.query(
     `SELECT id FROM chats WHERE id = $1 AND (farmer_id = $2 OR buyer_id = $2)`,
     [req.params.id, req.user!.sub]
@@ -76,7 +74,7 @@ dealsRouter.get('/chats/:id/messages', async (req: AuthRequest, res) => {
   res.status(200).json(msgs.rows);
 });
 
-dealsRouter.post('/chats/:id/messages', requireApproved, async (req: AuthRequest, res) => {
+dealsRouter.post('/chats/:id/messages', requireAuth, requireApproved, async (req: AuthRequest, res) => {
   const parsed = z.object({ body: z.string().trim().min(1).max(2000) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid message' });
@@ -97,7 +95,7 @@ dealsRouter.post('/chats/:id/messages', requireApproved, async (req: AuthRequest
   res.status(201).json(msg.rows[0]);
 });
 
-dealsRouter.post('/chats/:id/phone-reveal', requireApproved, async (req: AuthRequest, res) => {
+dealsRouter.post('/chats/:id/phone-reveal', requireAuth, requireApproved, async (req: AuthRequest, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -130,7 +128,7 @@ dealsRouter.post('/chats/:id/phone-reveal', requireApproved, async (req: AuthReq
   }
 });
 
-dealsRouter.post('/orders', requireRole('buyer'), requireApproved, async (req: AuthRequest, res) => {
+dealsRouter.post('/orders', requireAuth, requireRole('buyer'), requireApproved, async (req: AuthRequest, res) => {
   const parsed = z
     .object({
       listingId: z.string().uuid(),
@@ -201,7 +199,7 @@ dealsRouter.post('/orders', requireRole('buyer'), requireApproved, async (req: A
   }
 });
 
-dealsRouter.get('/orders', async (req: AuthRequest, res) => {
+dealsRouter.get('/orders', requireAuth, async (req: AuthRequest, res) => {
   const result = await pool.query(
     `SELECT o.*, l.crop, l.district, l.upazila
      FROM orders o
@@ -213,7 +211,7 @@ dealsRouter.get('/orders', async (req: AuthRequest, res) => {
   res.status(200).json(result.rows);
 });
 
-dealsRouter.post('/orders/:id/status', requireApproved, async (req: AuthRequest, res) => {
+dealsRouter.post('/orders/:id/status', requireAuth, requireApproved, async (req: AuthRequest, res) => {
   const parsed = z.object({ status: z.enum(['accepted', 'declined', 'cancelled']) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid status' });
@@ -262,7 +260,7 @@ dealsRouter.post('/orders/:id/status', requireApproved, async (req: AuthRequest,
   }
 });
 
-dealsRouter.post('/fcm-token', async (req: AuthRequest, res) => {
+dealsRouter.post('/fcm-token', requireAuth, async (req: AuthRequest, res) => {
   const parsed = z.object({ token: z.string().trim().min(10).max(500) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid token' });

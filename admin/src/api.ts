@@ -33,6 +33,17 @@ export interface ActivityFlag {
   created_at: string;
 }
 
+export interface ReportItem {
+  id: string;
+  reporter_id: string;
+  reported_user_id: string;
+  reporter_phone: string;
+  reported_phone: string;
+  reported_is_suspended: boolean;
+  reason: string;
+  created_at: string;
+}
+
 export interface Announcement {
   id: string;
   title: string;
@@ -91,6 +102,28 @@ export const api = {
     }, token),
 
   getFlags: (token: string) => request<ActivityFlag[]>('/api/admin/flags', {}, token),
+
+  resolveFlag: (token: string, id: string) =>
+    request(`/api/admin/flags/${id}/resolve`, { method: 'POST' }, token),
+
+  getReports: (token: string) => request<ReportItem[]>('/api/admin/reports', {}, token),
+
+  reviewReport: (token: string, id: string, confirmed: boolean) =>
+    request(
+      `/api/admin/reports/${id}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirmed }),
+      },
+      token
+    ),
+
+  getNidSignedUrls: (token: string, id: string) =>
+    request<{ frontUrl: string; backUrl: string; expiresInSeconds: number }>(
+      `/api/admin/nid/${id}/images`,
+      {},
+      token
+    ),
 
   getAnnouncements: () => request<Announcement[]>('/api/announcements'),
 
